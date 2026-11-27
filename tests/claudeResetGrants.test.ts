@@ -147,6 +147,7 @@ function setup() {
   let now = 100;
   let count = 0;
   const ids: string[] = [];
+  const clearedCooldowns: string[] = [];
   const deps = {
     revision: () => revision,
     now: () => now,
@@ -162,10 +163,15 @@ function setup() {
       ids.push(id);
       throw new AnthropicResetGrantUnknownOutcome();
     },
+    clearCooldown: async (authIndex: string) => {
+      clearedCooldowns.push(authIndex);
+      return true;
+    },
   };
   return {
     deps,
     ids,
+    clearedCooldowns,
     nextSession: () => {
       revision++;
     },
@@ -231,6 +237,7 @@ test('a retry refusal keeps the ambiguous original operation open', async () => 
   expect(await operations.run('account', 'a', grant.id)).toEqual({
     code: 'rate_limited',
     unresolved: true,
+    cooldownCleared: null,
   });
   expect(operations.inspect('account')?.code).toBeUndefined();
   h.deps.claim = async (_auth, _org, _grant, id) => {
@@ -240,8 +247,41 @@ test('a retry refusal keeps the ambiguous original operation open', async () => 
   expect(await operations.run('account', 'a', grant.id)).toEqual({
     code: 'already_used',
     unresolved: false,
+    cooldownCleared: true,
   });
   expect(h.ids).toEqual(['request-1', 'request-1', 'request-1']);
+  expect(h.clearedCooldowns).toEqual(['a']);
+});
+
+test('a spent reset clears the proxy cooldown so the account rejoins rotation', async () => {
+  const h = setup();
+  h.deps.claim = async () => 'reset';
+  const result = await createResetGrantOperations(h.deps).run('account', 'a', grant.id);
+  expect(result).toEqual({ code: 'reset', unresolved: false, cooldownCleared: true });
+  expect(h.clearedCooldowns).toEqual(['a']);
+});
+
+test('a failed cooldown clear is reported without hiding the spent reset', async () => {
+  const h = setup();
+  h.deps.claim = async () => 'reset';
+  h.deps.clearCooldown = async () => {
+    throw new Error('gateway down');
+  };
+  const operations = createResetGrantOperations(h.deps);
+  expect(await operations.run('account', 'a', grant.id)).toEqual({
+    code: 'reset',
+    unresolved: false,
+    cooldownCleared: false,
+  });
+  expect(operations.inspect('account')?.code).toBe('reset');
+});
+
+test('a refused first claim leaves the proxy cooldown alone', async () => {
+  const h = setup();
+  h.deps.claim = async () => 'already_used';
+  const result = await createResetGrantOperations(h.deps).run('account', 'a', grant.id);
+  expect(result.cooldownCleared).toBeNull();
+  expect(h.clearedCooldowns).toHaveLength(0);
 });
 
 test('no retry after the deadline expires during profile lookup', async () => {

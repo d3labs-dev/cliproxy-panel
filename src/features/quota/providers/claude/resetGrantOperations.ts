@@ -1,4 +1,5 @@
 import { apiClient } from '@/services/api/client';
+import { authFilesApi } from '@/services/api/authFiles';
 import {
   AnthropicResetGrantError,
   anthropicResetGrantBlocker,
@@ -53,6 +54,10 @@ const defaultDependencies = {
   claim: claimClaudeResetGrant,
   now: () => Date.now(),
   requestId: () => crypto.randomUUID() as string,
+  clearCooldown: async (authIndex: string) => {
+    const result = await authFilesApi.resetCooldown(authIndex);
+    return result.status === 'ok' && result.auth_index === authIndex;
+  },
 };
 
 /** Tab-memory journal: survives dialog/card unmounts, never crosses connections.
@@ -134,7 +139,13 @@ export function createResetGrantOperations(deps = defaultDependencies) {
         assertSession();
         // A refusal on a retry cannot prove that the earlier ambiguous POST did not spend.
         if (!wasRetry || code === 'reset' || code === 'already_used') operation.code = code;
-        return { code, unresolved: !operation.code };
+        const limitsReset = code === 'reset' || (wasRetry && code === 'already_used');
+        // The proxy keeps its 429 cooldown until the old window ends, so a reset alone
+        // leaves the account out of rotation.
+        const cooldownCleared = limitsReset
+          ? await deps.clearCooldown(authIndex).catch(() => false)
+          : null;
+        return { code, unresolved: !operation.code, cooldownCleared };
       } finally {
         if (deps.revision() === session) busy.delete(key);
       }
