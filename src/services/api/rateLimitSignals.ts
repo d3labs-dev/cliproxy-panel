@@ -50,29 +50,24 @@ function readSnapshot(value: unknown): ObservedRateLimits | null {
 }
 
 /**
- * Usage only grows inside one window instance, so snapshots that share a reset
- * instant merge to their highest reading; a later reset instant supersedes.
+ * A banked reset zeroes usage without moving the reset instant, so within one
+ * window instance only the newest snapshot is current; a later reset instant
+ * supersedes, and an older instance never overrides a newer one.
  */
 function mergeWindow(
   current: ObservedRateLimitWindow | undefined,
   next: ObservedRateLimitWindow
 ): ObservedRateLimitWindow {
   if (!current) return next;
-  const currentReset = current.resetAtMs ?? 0;
-  const nextReset = next.resetAtMs ?? 0;
-  if (nextReset !== currentReset) return nextReset > currentReset ? next : current;
-  return {
-    ...current,
-    usedPercent: Math.max(current.usedPercent, next.usedPercent),
-    rejected: current.rejected || next.rejected,
-  };
+  return (next.resetAtMs ?? 0) < (current.resetAtMs ?? 0) ? current : next;
 }
 
 /**
  * Read the backend's passive observations: the Anthropic unified rate-limit
  * headers of the credential's last upstream response (`quota`) and of the last
  * response per model (`model_quotas`). The unified limits are account-wide, so
- * every snapshot describes the same windows.
+ * every snapshot describes the same windows. `mergeWindow` relies on snapshots
+ * arriving oldest first.
  */
 export function normalizeObservedRateLimits(
   quota: unknown,
