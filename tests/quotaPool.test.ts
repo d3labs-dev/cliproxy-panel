@@ -112,18 +112,28 @@ describe('observed rate-limit normalization', () => {
     expect(observed?.binding).toBeNull();
   });
 
-  test('per-model snapshots of the same window merge to the highest reading', () => {
-    const observed = normalizeObservedRateLimits(quotaSignals('0.99', 'allowed_warning'), {
-      'claude-opus-5': quotaSignals('1.0', 'rejected', '2026-10-26T19:04:00Z'),
-      'claude-haiku-5-5': quotaSignals('0.68', 'allowed', '2026-10-26T18:31:55Z'),
+  test('the newest snapshot of a window wins, so a banked reset clears a stale rejection', () => {
+    const observed = normalizeObservedRateLimits(quotaSignals('0.02', 'allowed'), {
+      'claude-fable-5-2': quotaSignals('1.0', 'rejected', '2026-10-26T16:06:18Z'),
+      'claude-haiku-5-5': quotaSignals('0.98', 'allowed_warning', '2026-10-26T15:54:28Z'),
     });
     expect(observed?.observedAt).toBe('2026-10-26T19:04:03.000Z');
     expect(observed?.windows[0]).toEqual({
       id: 'five-hour',
-      usedPercent: 100,
+      usedPercent: 2,
       resetAtMs: FIVE_HOUR_RESET,
-      rejected: true,
+      rejected: false,
     });
+  });
+
+  test('an older window instance never overrides a newer one', () => {
+    const currentWindow = quotaSignals('0.1', 'allowed', '2026-10-26T10:00:00Z');
+    const previousWindow = quotaSignals('0.95', 'allowed');
+    previousWindow.signals['Anthropic-Ratelimit-Unified-5h-Reset'] = String(
+      FIVE_HOUR_RESET / 1000 - 5 * 3600
+    );
+    const observed = normalizeObservedRateLimits(previousWindow, { model: currentWindow });
+    expect(observed?.windows[0].usedPercent).toBeCloseTo(10);
   });
 
   test('a later window instance supersedes an older snapshot', () => {
